@@ -304,7 +304,7 @@
     <div id="heroRow">
       <div>現金 <b id="cash" class="num">100,000</b></div>
       <div>本回合損益 <b id="rpl" class="num">0</b></div>
-      <div>第 <b id="round">1</b> ／ 5 回合</div>
+      <div><span id="rNorm">第 <b id="round">1</b> ／ <span id="rTot">5</span> 回合</span><b id="rTrial" style="display:none;color:var(--gold)">試玩回合</b></div>
       <div>剩餘 <b id="left" class="num">—</b></div>
     </div>
   </div>
@@ -438,9 +438,10 @@ firebase.initializeApp(firebaseConfig);
 const db=firebase.database();
 
 const $=id=>document.getElementById(id);
-const START_CASH=100000, ROUNDS=5, HIST=40, IDS=['A','B','C','D'];
+const START_CASH=100000, HIST=40, IDS=['A','B','C','D'];
 const COLOR={A:'--a',B:'--b',C:'--c',D:'--d'};
 const Z4=()=>({A:0,B:0,C:0,D:0});
+let ROUNDS=5;   // 總回合數，跟著行情主機的 market/rounds
 
 /* ───────── 事件定義（轉盤順序、牌卡順序須與行情主機一致） ───────── */
 const SPIN_MS=5000;
@@ -533,7 +534,16 @@ db.ref('.info/connected').on('value',s=>{ $('conn').classList.toggle('show', s.v
 db.ref('market').on('value',snap=>{
   const d=snap.val(); if(!d) return;
   mk=d; gid=d.gid||0; done=d.done||0;
-  prevState=state; state=d.state||'idle'; round=d.round||1;
+  if(d.rounds) ROUNDS=d.rounds;
+  prevState=state; state=d.state||'idle'; round=d.round!=null?d.round:1;
+  /* 結束試玩：行情主機寫入新的 wipe 代號 → 自己的資產回到起點（只做一次，代號存本機） */
+  if(d.wipe){
+    let seen=null; try{ seen=localStorage.getItem('kuya_stock_wipe'); }catch(e){}
+    if(String(d.wipe)!==seen){
+      try{ localStorage.setItem('kuya_stock_wipe',String(d.wipe)); }catch(e){}
+      if(ready) wipeMe();
+    }
+  }
   if(state==='open') playRound=round;
   if(state==='open'||state==='spin') skipIntro();
   if(d.stocks){
@@ -555,6 +565,7 @@ db.ref('market').on('value',snap=>{
     if(wheelOn) setTimeout(()=>closeWheel(),2600);
   }
   if(prevState==='open' && state!=='open' && ready) showSummary();
+  if(mk.trial) closePick();   // 試玩期間不抽牌，蓋牌先收起來，試玩結束後再跳
   if(state==='spin'){ hideSummary(); closePick(); openWheel(false); }
   else if(state==='open' && ready && curWheel() && !me.ev[evKey()]) openWheel(true);  // 轉盤期間沒在線上的人，補套用
   if(state!=='open' && state!=='spin') $('tip').classList.remove('on');
@@ -583,16 +594,18 @@ tickWarn();
 
 /* ───────── 回合結算卡 ───────── */
 function showSummary(){
-  const endedRound = playRound || (state==='closed' ? Math.max(1,round-1) : round);
-  if(lastSumRound===endedRound) return;   // 同一回合只跳一次
-  lastSumRound=endedRound;
+  const isTrial=!!mk.trial;
+  const endedRound = isTrial ? 0 : (playRound || (state==='closed' ? Math.max(1,round-1) : round));
+  const sk = isTrial ? 'T'+gid : endedRound;
+  if(lastSumRound===sk) return;   // 同一回合只跳一次
+  lastSumRound=sk;
   const total=totalAsset();
   const pl=total-roundStartAsset;
   const pct=roundStartAsset? (pl/roundStartAsset*100) : 0;
   const col=pl>0?'var(--up)':pl<0?'var(--down)':'var(--txt)';
   const shown = endedRound;
 
-  $('sumRound').textContent = shown>=ROUNDS ? '第 '+ROUNDS+' 回合（最終）' : '第 '+shown+' 回合';
+  $('sumRound').textContent = isTrial ? '試玩回合（不計分）' : shown>=ROUNDS ? '第 '+ROUNDS+' 回合（最終）' : '第 '+shown+' 回合';
   $('sumPl').style.color=col;
   $('sumPct').style.color=col;
   $('sumTotal').textContent=money(total);
@@ -618,9 +631,9 @@ function showSummary(){
       '%;background:'+(Math.abs(v)<=0.5?'#2a3444':c)+'"></i></div></div>';
   }).join('');
 
-  const isFinal = shown>=ROUNDS;
-  if(shown===ROUNDS-1){ stats.r4=total; saveStats(); }
-  $('sumTtl').textContent = isFinal ? '最終成績' : '回合結算';
+  const isFinal = !isTrial && shown>=ROUNDS;
+  if(!isTrial && shown===ROUNDS-1){ stats.r4=total; saveStats(); }   // 「逆轉勝」看倒數第二回合
+  $('sumTtl').textContent = isTrial ? '試玩結算' : isFinal ? '最終成績' : '回合結算';
   $('sumFinal').classList.toggle('on',isFinal);
   $('sumBox').classList.toggle('final',isFinal);
   if(isFinal){
@@ -631,7 +644,7 @@ function showSummary(){
   }else{
     countSummary(pl,pct,FX.countMs);
   }
-  $('sumFoot').textContent = isFinal ? '請看大螢幕公布名次' : '點畫面任一處關閉';
+  $('sumFoot').textContent = isFinal ? '請看大螢幕公布名次' : isTrial ? '正式開始時，資產會回到 '+money(START_CASH)+'｜點畫面關閉' : '點畫面任一處關閉';
   $('sum').classList.add('show');
   if(sumTimer) clearTimeout(sumTimer);
   if(!isFinal) sumTimer=setTimeout(hideSummary,6000);
@@ -759,7 +772,19 @@ function writeRetry(upd){
 
 /* 抽牌：回合之間（含第 1 回合開盤前）跳出 3 張蓋牌 */
 let pickR=0, pickDone=false;
-function upcoming(){ return (state==='idle'||state==='closed') && done<ROUNDS ? done+1 : 0; }
+function upcoming(){ if(mk.trial) return 0; return (state==='idle'||state==='closed') && done<ROUNDS ? done+1 : 0; }
+
+/* 結束試玩後歸零：現金、持股、牌卡、統計全部回到起點，名字保留 */
+function wipeMe(){
+  me.cash=START_CASH; me.hold=Z4(); me.cost=Z4(); me.ev={};   // 牌卡保留（試玩前選的第 1 回合牌）
+  realized=Z4(); roundStartAsset=START_CASH; resetStats();
+  try{ localStorage.removeItem('kuya_stock_rs'); }catch(e){}
+  lastSumRound=0; playRound=0; allInFxRound=0;
+  hideSummary(); closePick();
+  writeRetry({cash:START_CASH,hold:Z4(),cost:Z4(),total:START_CASH,ev:null,title:null,updatedAt:Date.now()});
+  toast('試玩結束，資產回到 '+money(START_CASH));
+  render();
+}
 function checkPick(){
   if(!ready || !introDone || !gid) return;
   if($('pick').classList.contains('on')) return;
@@ -1078,10 +1103,16 @@ function render(){
   $('rpl').textContent=(rpl>0?'+':'')+money(rpl);
   $('rpl').style.color=rpl>0?'var(--up)':rpl<0?'var(--down)':'var(--txt)';
   $('round').textContent=round;
+  $('rTot').textContent=ROUNDS;
+  $('rNorm').style.display=mk.trial?'none':'';
+  $('rTrial').style.display=mk.trial?'':'none';
   $('who').textContent=me.name||'—';
 
   const pill=$('statePill'); pill.className='';
-  if(state==='open'){pill.textContent='開盤中';pill.className='open';}
+  if(mk.trial && state==='open'){pill.textContent='試玩中（不計分）';pill.className='open';}
+  else if(mk.trial && state==='closed') pill.textContent='試玩結束，等待正式開始';
+  else if(mk.trial) pill.textContent='準備試玩';
+  else if(state==='open'){pill.textContent='開盤中';pill.className='open';}
   else if(state==='spin'){pill.textContent='命運轉盤中…';pill.className='closing';}
   else if(state==='closed') pill.textContent=(playRound>=ROUNDS?'全部回合結束':'第 '+(playRound||Math.max(1,round-1))+' 回合結束，等待下一回合');
   else pill.textContent='尚未開盤';

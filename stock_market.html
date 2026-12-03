@@ -144,15 +144,22 @@
     <div id="cards"></div>
 
     <div class="sec">盤面控制</div>
+    <div class="p"><label>回合數（1～10）</label><input id="pRounds" value="5"></div>
     <div class="p"><label>回合時間（秒）</label><input id="pRoundSec" value="90"></div>
+    <div class="p"><label>試玩時間（秒）</label><input id="pTrialSec" value="30"></div>
     <div class="p"><label>結束前提示（秒）</label><input id="pWarnSec" value="10"></div>
     <div class="btns">
+      <button class="act warn full" id="btnTrial">開始試玩回合</button>
+      <button class="act warn full" id="btnEndTrial" style="display:none">結束試玩・準備正式賽</button>
       <button class="act pri full" id="btnOpen">開盤</button>
       <button class="act warn full" id="btnEarly" disabled style="font-size:12px;padding:10px 0">提前結束本回合</button>
       <button class="act full" id="btnReset">重置盤面</button>
       <button class="act danger full" id="btnClear">清除所有玩家資料</button>
     </div>
-    <div class="hint">空白鍵＝開盤。按下開盤後先轉「命運轉盤」約 7 秒，轉完才開始交易與計時；時間到自動關盤。「提前結束」僅供臨時中斷使用。重置盤面只重設股價與回合，不會動到玩家資產。</div>
+    <div class="hint">空白鍵＝開盤。按下開盤後先轉「命運轉盤」約 7 秒，轉完才開始交易與計時；時間到自動關盤。「提前結束」僅供臨時中斷使用。重置盤面只重設股價與回合，不會動到玩家資產。<br>
+      <b style="color:var(--gold)">試玩回合</b>（可不用）：正式第 1 回合開盤前才能按。只有買賣，不轉盤、不抽牌、不出新聞。試玩收盤後按「結束試玩・準備正式賽」，所有人的現金與持股回到 100,000 起點、股價回到初始價，名字保留。<br>
+      <b style="color:var(--gold)">回合數</b>：遊戲中也能改，但不能少於目前進行中的回合；全部回合結束後就不能再改，要重玩請按重置盤面。</div>
+    <div class="hint" id="roundsMsg" style="color:var(--gold);display:none"></div>
 
     <div class="divider"></div>
 
@@ -282,12 +289,15 @@ db.ref('.info/connected').on('value', s=>{
 const P = {
   tickMin:0.7,tickMax:1.6,ampS:0.015,ampG:0.020,ampP:0.050,
   drift:0.0025,dirP:0.008,limit:1000,modeMin:4,modeMax:18,windowSec:84,
-  baseA:1000,baseB:1000,baseC:1000,baseD:1000,roundSec:90,warnSec:10
+  baseA:1000,baseB:1000,baseC:1000,baseD:1000,roundSec:90,warnSec:10,trialSec:30
 };
+const secOf=()=> trial ? P.trialSec : P.roundSec;   // 本回合實際秒數
 /* 伺服器時間與本機的偏移，用於各裝置倒數同步 */
 let srvOffset=0;
 db.ref('.info/serverTimeOffset').on('value',s=>{ srvOffset = s.val() || 0; });
-const MAX_POINTS = 200, ROUNDS = 5;
+const MAX_POINTS = 200, START_CASH = 100000, ROUNDS_MAX = 10;
+let ROUNDS = 5;            // 總回合數，後台可調，寫進 market/rounds 給手機與排行榜
+let trial = 0, wipe = 0;   // trial：1＝目前是試玩回合（回合編號 0）；wipe：結束試玩時寫入的歸零代號
 const DEFS = [
   {id:'A',color:'--a',w:{stable:.60,growth:.25,spec:.15}},
   {id:'B',color:'--b',w:{stable:.25,growth:.45,spec:.30}},
@@ -396,7 +406,7 @@ function makeStocks(){
 
 /* ───────── 寫入 Firebase ───────── */
 function pushMarket(){
-  const o={state,round,endAt,warnSec:P.warnSec,roundSec:P.roundSec,gid,done,spinAt,openAt,stocks:{}};
+  const o={state,round,endAt,warnSec:P.warnSec,roundSec:P.roundSec,trialSec:P.trialSec,rounds:ROUNDS,trial,wipe,gid,done,spinAt,openAt,stocks:{}};
   stocks.forEach(s=>{ o.stocks[s.id]={name:s.name,pre:s.pre,price:+s.price.toFixed(2),open:+s.open.toFixed(2),mode:s.mode,ticks:s.ticks}; });
   refMarket.update(o);
 }
@@ -545,6 +555,7 @@ function applyWheelMarket(){
 /* 按「開盤」→ 先轉轉盤，轉完才真正開盤 */
 function openMarket(){
   if(state==='open'||state==='spin') return;
+  if(trial || done>=ROUNDS) return;   // 試玩中要先結束試玩；全部回合結束後不能再開
   readParams();
   const sNow=Date.now()+srvOffset;
   spinAt=sNow+400; openAt=spinAt+SPIN_MS+REVEAL_MS;
@@ -565,10 +576,10 @@ function realOpen(){
   if(state!=='spin') return;
   stocks.forEach(s=>{ s.open=s.price; s.hi=s.price; s.lo=s.price; s.ticks=0; s.hist=[{t:performance.now(),p:s.price}]; });
   state='open'; roundStart=performance.now();
-  endAt = openAt + P.roundSec*1000;
+  endAt = openAt + secOf()*1000;
   goodBias=null; applyWheelMarket();
   pushMarket(); startTicking(); render();
-  playStage('第 '+round+' 回合','開盤','--up');
+  playStage(trial?'試玩回合':'第 '+round+' 回合','開盤','--up');
   if(autoTimer) clearTimeout(autoTimer);
   autoTimer=setTimeout(()=>{ closeMarket(); }, Math.max(1000,endAt-(Date.now()+srvOffset)));
 }
@@ -577,6 +588,13 @@ function closeMarket(){
   if(state!=='open') return;
   if(autoTimer){ clearTimeout(autoTimer); autoTimer=null; }
   stopTicking();
+  if(trial){   // 試玩收盤：不算回合、不動 done，等主持人按「結束試玩」
+    state='closed'; endAt=0;
+    roundAmp=1; roundBias=null; goodBias=null;
+    playStage('試玩回合','收盤','--gold');
+    pushMarket(); render();
+    return;
+  }
   const closedRound=round;
   state='closed'; endAt=0;
   done=Math.max(done,closedRound);
@@ -586,18 +604,64 @@ function closeMarket(){
   pushMarket(); render();
 }
 
-function resetBoard(){
+function resetBoard(keepGid){
   stopTicking();
   if(autoTimer){ clearTimeout(autoTimer); autoTimer=null; }
   clearTimeout(spinTimer); clearTimeout(revealTimer);
   readParams(); makeStocks();
-  state='idle'; round=1; endAt=0;
-  gid=Date.now(); done=0; wheel=null; plan=[]; event=null; spinAt=0; openAt=0;
+  state='idle'; round=1; endAt=0; trial=0;
+  if(!keepGid) gid=Date.now();
+  done=0; wheel=null; plan=[]; event=null; spinAt=0; openAt=0;
   roundAmp=1; roundBias=null; goodBias=null; usedNews={};
   refMarket.update({wheel:null,plan:null,news:null,event:null});
   pushMarket(); render();
 }
 function clearPlayers(){ refPlayers.remove(); }
+
+/* ───────── 試玩回合 ─────────
+   回合編號 0，用自己的局（gid）。只開放買賣：不轉盤、不抽牌、不排新聞，大事件也鎖住。 */
+function openTrial(){
+  if(state!=='idle' || done>0 || trial || round!==1) return;
+  readParams();
+  trial=1; round=0;   // 同一局（gid 不變），試玩前已抽的第 1 回合牌卡會保留
+  wheel=null; plan=[]; event=null; spinAt=0;
+  openAt=Date.now()+srvOffset;
+  refMarket.update({wheel:null,plan:null,news:null,event:null});
+  state='spin';      // 只在本機過渡，realOpen 會直接改成 open 再寫出去
+  realOpen();
+}
+/* 結束試玩：所有玩家回到起點（資料庫統一改寫），再重置盤面開新局；
+   手機看到 wipe 代號改變時，也會把自己畫面上的資產歸零 */
+function endTrial(){
+  if(!trial || state==='open' || state==='spin') return;
+  const upd={};
+  Object.keys(PL).forEach(pid=>{
+    upd[pid+'/cash']=START_CASH; upd[pid+'/total']=START_CASH;
+    upd[pid+'/hold']={A:0,B:0,C:0,D:0}; upd[pid+'/cost']={A:0,B:0,C:0,D:0};
+    upd[pid+'/ev']=null; upd[pid+'/title']=null;   // 牌卡保留：試玩不抽牌，試玩前選好的第 1 回合牌照樣有效
+  });
+  if(Object.keys(upd).length) refPlayers.update(upd);
+  wipe=Date.now();
+  resetBoard(true);      // 股價回初始、回合回 1、trial 歸 0；局不換，避免大家重抽牌
+  playStage('試玩結束','正式賽準備','--gold');
+}
+/* 回合數：不能少於進行中的回合；全部回合結束後鎖住 */
+function minRounds(){
+  if(trial) return 1;
+  if(state==='open'||state==='spin') return Math.max(1,round);
+  return Math.max(1,done+1);
+}
+function setRounds(){
+  const el=$('pRounds'), msg=$('roundsMsg');
+  let v=parseInt(el.value,10); if(!isFinite(v)) v=ROUNDS;
+  const lo=minRounds(); let note='';
+  if(v>ROUNDS_MAX){ v=ROUNDS_MAX; note='回合數最多 '+ROUNDS_MAX+'。'; }
+  if(v<lo){ v=lo; note='目前已打到第 '+lo+' 回合，回合數最少要 '+lo+'。'; }
+  ROUNDS=v; el.value=v;
+  msg.textContent=note; msg.style.display=note?'block':'none';
+  if(note) setTimeout(()=>{ msg.style.display='none'; },5000);
+  if(!restoring){ refMarket.update({rounds:ROUNDS}); render(); renderBoard(); }
+}
 
 /* ───────── 斷線復原 ───────── */
 refMarket.once('value').then(snap=>{
@@ -613,8 +677,11 @@ refMarket.once('value').then(snap=>{
       s.hi=r.price; s.lo=r.price;
       s.hist=[{t:performance.now(),p:r.price}];
     });
-    round=d.round||1;
+    round=d.round!=null?d.round:1;
     state=(d.state||'idle');
+    trial=d.trial?1:0; wipe=d.wipe||0;
+    if(d.rounds){ ROUNDS=d.rounds; $('pRounds').value=d.rounds; }
+    if(d.trialSec) $('pTrialSec').value=d.trialSec;
     NAME_IN.forEach((id,i)=>{ $(id).value=stocks[i].pre; });
     gid=d.gid||Date.now();
     done=d.done!=null ? d.done : (state==='idle'?0:Math.max(0,round-1));
@@ -668,14 +735,16 @@ function readParams(){
   P.baseC=numOf($('pBaseC'),1000);
   P.baseD=numOf($('pBaseD'),1000);
   P.roundSec=Math.max(10,numOf($('pRoundSec'),90));
+  P.trialSec=Math.max(10,numOf($('pTrialSec'),30));
   P.warnSec=Math.max(0,Math.min(P.roundSec,numOf($('pWarnSec'),10)));
 }
 ['pTickMin','pTickMax','pAmpS','pAmpG','pAmpP','pDrift','pDirP','pLimit','pModeMin','pModeMax','pWindow']
   .forEach(id=>$(id).addEventListener('change',readParams));
-['pRoundSec','pWarnSec'].forEach(id=>$(id).addEventListener('change',()=>{
+['pRoundSec','pWarnSec','pTrialSec'].forEach(id=>$(id).addEventListener('change',()=>{
   readParams();
-  refMarket.update({warnSec:P.warnSec,roundSec:P.roundSec});
+  refMarket.update({warnSec:P.warnSec,roundSec:P.roundSec,trialSec:P.trialSec});
 }));
+$('pRounds').addEventListener('change',setRounds);
 
 /* ───────── 圖表 ───────── */
 const cv=$('cv'), ctx=cv.getContext('2d');
@@ -869,17 +938,25 @@ function cardsHTML(){
 function render(){
   if(!stocks.length) return;
   $('cards').innerHTML=cardsHTML();
-  $('round').innerHTML=`第 ${round} 回合<small>／ ${ROUNDS}</small>`;
+  $('round').innerHTML= trial ? `試玩回合<small>不計分</small>` : `第 ${round} 回合<small>／ ${ROUNDS}</small>`;
   ['lgA','lgB','lgC','lgD'].forEach((id,i)=>{ $(id).textContent=stocks[i].name; });
   const st=$('state'); st.className='';
   if(state==='idle') st.textContent='尚未開盤';
   else if(state==='spin'){ st.textContent='命運轉盤'; st.className='closing'; }
   else if(state==='open'){ st.textContent='開盤中'; st.className='open'; }
-  else st.textContent='已關盤';
-  $('btnOpen').disabled=(state==='open'||state==='spin');
+  else st.textContent=(!trial && done>=ROUNDS)?'全部回合結束':'已關盤';
+  $('btnOpen').disabled=(state==='open'||state==='spin'||!!trial||done>=ROUNDS);
+  $('btnOpen').textContent=(!trial && done>=ROUNDS)?'全部回合結束（重玩請按重置盤面）':'開盤';
+  const fresh=(!trial && state==='idle' && done===0 && round===1);
+  $('btnTrial').style.display=(fresh||trial)?'':'none';
+  $('btnTrial').disabled=!fresh;
+  $('btnTrial').textContent=trial?(state==='open'?'試玩進行中…':'試玩已收盤'):'開始試玩回合（'+P.trialSec+' 秒）';
+  $('btnEndTrial').style.display=trial?'':'none';
+  $('btnEndTrial').disabled=!(trial && state==='closed');
+  $('pRounds').disabled=(!trial && done>=ROUNDS);
   $('btnEarly').disabled=(state!=='open');
   const used=!!(event && event.gid===gid && event.round===round);
-  ['evCrash','evLimit','evGood'].forEach(id=>{ $(id).disabled=(state!=='open'||used); });
+  ['evCrash','evLimit','evGood'].forEach(id=>{ $(id).disabled=(state!=='open'||used||!!trial); });
   /* 第 1 回合不能指定看持股的格子 */
   const upR=(state==='open'||state==='spin')?round+1:round;
   Array.prototype.forEach.call($('wheelSel').options,o=>{
@@ -900,6 +977,12 @@ function affected(w){
   return n;
 }
 function renderBoard(){
+  if(trial){
+    $('board').innerHTML='<div class="h">試玩回合</div><div><b>只開放買賣</b>：不轉盤、不抽牌、不出新聞，大事件鎖住。</div>'+
+      '<div>'+(state==='open'?'試玩進行中，結果不計分。':'試玩已收盤。按「結束試玩・準備正式賽」，所有人回到 '+START_CASH.toLocaleString('en-US')+' 起點。')+'</div>'+
+      '<div>線上 <b class="num">'+Object.keys(PL).length+'</b> 人</div>';
+    return;
+  }
   const live=(state==='spin'||state==='open');
   const r=live?round:(done<ROUNDS?done+1:round);
   let h='';
@@ -1028,8 +1111,10 @@ function loop(){
 }
 
 $('btnOpen').onclick=openMarket;
+$('btnTrial').onclick=()=>{ if(confirm('開始 '+P.trialSec+' 秒試玩回合？\n試玩只有買賣，結果不計分。')) openTrial(); };
+$('btnEndTrial').onclick=()=>{ if(confirm('結束試玩？\n所有人的現金與持股會回到 100,000 起點，股價回到初始價，名字保留。')) endTrial(); };
 $('btnEarly').onclick=()=>{ if(confirm('提前結束本回合？')) closeMarket(); };
-$('btnReset').onclick=()=>{ if(confirm('重置盤面？股價與回合數回到初始值，玩家資產不受影響。')) resetBoard(); };
+$('btnReset').onclick=()=>{ if(confirm('重置盤面？股價與回合回到初始值，玩家資產不受影響。'+(trial?'\n（試玩會一起取消，但玩家試玩時的資產不會歸零；要歸零請改按「結束試玩」）':''))) resetBoard(); };
 $('btnClear').onclick=()=>{ if(confirm('清除所有玩家資料？所有人的現金與持股都會消失，無法復原。')) clearPlayers(); };
 $('btnPct').onclick=()=>{axisMode='pct';$('btnPct').classList.add('on');$('btnAbs').classList.remove('on');};
 $('btnAbs').onclick=()=>{axisMode='abs';$('btnAbs').classList.add('on');$('btnPct').classList.remove('on');};

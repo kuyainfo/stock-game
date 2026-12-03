@@ -350,7 +350,8 @@ const WHEEL=[
 const TAGT={up:'📈 利多',moon:'🚀 衝漲停',down:'📉 利空',crash:'💥 重挫',q:'❓ 無法預測',flash:'⚡ 閃電快訊'};
 function hsh(str){ let h=2166136261; for(let i=0;i<str.length;i++){ h^=str.charCodeAt(i); h=Math.imul(h,16777619); } return h>>>0; }
 const hitOf=(id,w)=> hsh(id+'#'+w.round+'#'+w.seed)%100 < w.rate;
-const START_CASH=100000, ROUNDS=5, ROW=64, TOP_BIG=15, WINDOW_SEC=84;
+let ROUNDS=5;   // 總回合數，跟著行情主機的 market/rounds
+const START_CASH=100000, ROW=64, TOP_BIG=15, WINDOW_SEC=84;
 /* 最終結算：前幾名在玩家手機顯示精確名次，其餘顯示區間。
    預設 20；網址加 ?top=30 可改成前 30 名（例：stock_rank.html?top=30） */
 const TOP_EXACT=(()=>{ const v=parseInt(new URLSearchParams(location.search).get('top'),10); return v>0?v:20; })();
@@ -374,12 +375,14 @@ db.ref('.info/serverTimeOffset').on('value',s=>{ srvOffset=s.val()||0; });
 db.ref('market').on('value',snap=>{
   const d=snap.val(); if(!d) return;
   mk=d; gid=d.gid||0;
-  state=d.state||'idle'; round=d.round||1;
+  if(d.rounds) ROUNDS=d.rounds;
+  state=d.state||'idle'; round=d.round!=null?d.round:1;
   if(state==='spin') openWheel(); else closeWheel();
   if(mReady){ checkNews(); checkEvent(); }
   if(mReady && prevState!==state){
     if(state==='open'||state==='idle'||state==='spin') exitAward();
-    if(state==='open') playStage('第 '+round+' 回合','開盤','--up');
+    if(state==='open') playStage(d.trial?'試玩回合':'第 '+round+' 回合','開盤','--up');
+    else if(state==='closed' && prevState==='open' && d.trial) playStage('試玩回合','收盤','--gold');
     else if(state==='closed' && prevState==='open'){
       playStage(prevRound>=ROUNDS?'最終回合':'第 '+prevRound+' 回合','收盤','--gold');
       if(prevRound>=ROUNDS){
@@ -424,7 +427,7 @@ db.ref('players').on('value',snap=>{
 
 /* ───────── 頂部 ───────── */
 function renderHead(){
-  $('round').innerHTML=`第 ${round} 回合<small>／ ${ROUNDS}</small>`;
+  $('round').innerHTML= mk.trial ? `試玩回合<small>不計分</small>` : `第 ${round} 回合<small>／ ${ROUNDS}</small>`;
   const st=$('state'); st.className='';
   if(state==='open'){st.textContent='開盤中';st.className='open';}
   else if(state==='closing'||state==='spin'){st.textContent=state==='spin'?'命運轉盤':'關盤倒數';st.className='closing';}
